@@ -6,71 +6,73 @@ uniform vec2 u_resolution;
 uniform float u_time;
 uniform vec2 u_mouse;
 
-float random (vec2 st) {
-    return fract(sin(dot(st.xy, vec2(12.9898,78.233))) * 43758.5453123);
+// 1. Random function
+float random(in vec2 st) {
+    return fract(sin(dot(st.xy, vec2(12.9898, 78.233))) * 43758.5453123);
 }
 
-float random (in float x) {
-    return fract(sin(x)*1e4);
+// 2. Value noise
+float noise(in vec2 st) {
+    vec2 i = floor(st);
+    vec2 f = fract(st);
+
+    float a = random(i);
+    float b = random(i + vec2(1.0, 0.0));
+    float c = random(i + vec2(0.0, 1.0));
+    float d = random(i + vec2(1.0, 1.0));
+
+    // Smooth interpolation
+    vec2 u = f * f * (3.0 - 2.0 * f);
+
+    return mix(a, b, u.x) +
+           (c - a) * u.y * (1.0 - u.x) +
+           (d - b) * u.x * u.y;
+}
+
+// 3. Fractional Brownian Motion (5 octaves)
+float fbm(in vec2 st) {
+    float value = 0.0;
+    float lacunarity = 2.5;
+    float gain = 0.5;
+
+    float amplitude = 0.5;
+    float frequency = 1.1;
+
+    for (int i = 0; i < 6; i++) {
+        value += amplitude * noise(frequency *st);
+        st *= 2.0;
+        amplitude *= gain;
+        frequency *= lacunarity;
+    }
+    return value;
 }
 
 void main() {
+    // Normalize coordinates and correct aspect ratio
+    vec2 uv = gl_FragCoord.xy / u_resolution.xy;
+    uv.x *= u_resolution.x / u_resolution.y;
 
-    // Constants
-    const float FREQUENCY = 200.0;
-    const float MIN_SPEED = 10.0;
-    const float MAX_SPEED = 30.0;
-    
-    // --- DYNAMIC ROWS LOGIC ---
-    float rowChangeTimer = floor(u_time); // Adding a non-linear component to make it less predictable
+    // Zoom out to see more of the noise pattern
+    uv *= 6.0;
 
-    float randomRowCount = random(rowChangeTimer);
-    float dynamicRows = floor(mix(1.0, 250.0, randomRowCount));
+    // Domain warping — distort space using layered fbm, animated over time
+    vec2 q = vec2(0.0);
+    q.x = fbm(uv + vec2(0.0,        u_time * 0.2));
+    q.y = fbm(uv + vec2(u_time * 0.1, 0.0));
 
-    // Normalize pixel coordinates (from 0 to 1)
-    vec2 st = gl_FragCoord.xy / u_resolution.xy;
-    vec2 mouse = u_mouse.xy / u_resolution.xy;
-    
-    float rowId = floor(st.y * dynamicRows);
-    float mouseRowId = floor(mouse.y * dynamicRows);
+    vec2 r = vec2(0.0);
+    r.x = fbm(uv + 1.0 * q + vec2(1.7, 9.2) + 0.150 * u_time);
+    r.y = fbm(uv + 1.0 * q + vec2(8.3, 2.8) + 0.126 * u_time);
 
-    // Random direction
-    float dir = random(vec2(rowId, 0.0)) > 0.5 ? 1.0 : -1.0;
+    float f = fbm(uv + r) * 1.;
 
-    // apply mouse hover
-    float isNotHovered = step(0.5, abs(rowId - mouseRowId)); 
-    dir = isNotHovered == 1.0 ? dir : dir * -1.0;
+    // Water colors
+    vec3 deepWater       = vec3(0.0, 0.2, 0.5);
+    vec3 shallowWater    = vec3(0.0, 0.6, 0.8);
+    vec3 waterHighlights = vec3(0.8, 0.9, 1.0);
 
-    // apply random speed
-    float randomSpeed = random(vec2(rowId, 456.));
-    float rowSpeed = mix(MIN_SPEED, MAX_SPEED, randomSpeed);
-    float randomFrequency = random(vec2(rowId, 789.));
-    float rowFrequency = mix(FREQUENCY * 0.5, FREQUENCY * 1.5, randomFrequency);
-    
-    st.x *= rowFrequency;
+    vec3 color = mix(deepWater, shallowWater, f);
+    color = mix(color, waterHighlights, smoothstep(0.65, 0.75, f));
 
-    // --- GLITCH TIME INJECTION ---
-    float globalFreq = random(floor(u_time)) + abs(atan(u_time) * 0.1);
-    float glitchTime = 60.0 + u_time * (1.0 - globalFreq);
-
-    // --- GLITCH EFFECT LOGIC ---
-    float glitchAmount = mix(0.01, 0.15, random(vec2(rowId, 111.1)));
-
-    float shiftedR = st.x + ((glitchTime + glitchAmount) * rowSpeed * dir);
-    float shiftedG = st.x + (glitchTime * rowSpeed * dir);
-    float shiftedB = st.x + ((glitchTime - glitchAmount) * rowSpeed * dir);
-
-    vec2 iposR = vec2(floor(shiftedR), rowId); 
-    vec2 iposG = vec2(floor(shiftedG), rowId); 
-    vec2 iposB = vec2(floor(shiftedB), rowId); 
-
-    float r = step(0.5, random(iposR));
-    float g = step(0.5, random(iposG));
-    float b = step(0.5, random(iposB));
-
-    vec3 finalColor = vec3(r, g, b);
-
-    // finalColor = 1.0 - finalColor; // Invert colors if desired
-
-    gl_FragColor = vec4(finalColor, 1.0);
+    gl_FragColor = vec4(color, 1.0);
 }
