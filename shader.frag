@@ -29,20 +29,18 @@ float noise(in vec2 st) {
            (d - b) * u.x * u.y;
 }
 
-// 3. Fractional Brownian Motion (5 octaves)
-float fbm(in vec2 st) {
+#define OCTAVES 6
+float fbm (in vec2 st) {
+    // Initial values
     float value = 0.0;
-    float lacunarity = 2.5;
-    float gain = 0.5;
-
-    float amplitude = 0.5;
-    float frequency = 1.1;
-
-    for (int i = 0; i < 6; i++) {
-        value += amplitude * noise(frequency *st);
-        st *= 2.0;
-        amplitude *= gain;
-        frequency *= lacunarity;
+    float amplitude = .5;
+    float frequency = 0.;
+    //
+    // Loop of octaves
+    for (int i = 0; i < OCTAVES; i++) {
+        value += amplitude * noise(st);
+        st *= 2.;
+        amplitude *= .5;
     }
     return value;
 }
@@ -50,29 +48,74 @@ float fbm(in vec2 st) {
 void main() {
     // Normalize coordinates and correct aspect ratio
     vec2 uv = gl_FragCoord.xy / u_resolution.xy;
+    uv = uv * 2.0 - 1.0;
     uv.x *= u_resolution.x / u_resolution.y;
 
-    // Zoom out to see more of the noise pattern
-    uv *= 6.0;
+    // Line parameters
+    float amplitude = 1.;
+    float frequency = 1.;
+    float t = 0.01 * (-u_time * 130.0);
 
-    // Domain warping — distort space using layered fbm, animated over time
-    vec2 q = vec2(0.0);
-    q.x = fbm(uv + vec2(0.0,        u_time * 0.2));
-    q.y = fbm(uv + vec2(u_time * 0.1, 0.0));
+    // Calculate the wave line
+    float wave = sin(uv.x * frequency);
+    wave += sin(uv.x*frequency * 2.1 + t) * 4.5;
+    wave += sin(uv.x*frequency*1.72 + t*1.121)*4.0;
+    wave += sin(uv.x*frequency*2.221 + t*0.437)*5.0;
+    wave += sin(uv.x*frequency*3.1122+ t*4.269)*2.5;
+    wave *= amplitude * 0.06;
+    
+    // dist tells us how far a pixel is from the wave line
+    float dist = uv.y - wave;
+    
+    // Create a smooth mask: 1.0 below the wave, 0.0 above it
+    float waterMask = smoothstep(0.01, -0.01, dist);
 
-    vec2 r = vec2(0.0);
-    r.x = fbm(uv + 1.0 * q + vec2(1.7, 9.2) + 0.150 * u_time);
-    r.y = fbm(uv + 1.0 * q + vec2(8.3, 2.8) + 0.126 * u_time);
+    // --- PERLIN NOISE & DOMAIN WARPING ---
+    // Keep a separate variable for noise coordinates so we can scroll them
+    vec2 noise_uv = uv;
+    noise_uv.y -= u_time * 0.2;
+    
+    vec2 q = vec2(0.);
+    q.x = fbm( noise_uv + 0.00 * u_time);
+    q.y = fbm( noise_uv + vec2(1.0));
 
-    float f = fbm(uv + r) * 1.;
+    vec2 r = vec2(0.);
+    r.x = fbm( noise_uv + 1.0*q + vec2(1.7,9.2)+ 0.15*u_time );
+    r.y = fbm( noise_uv + 1.0*q + vec2(8.3,2.8)+ 0.126*u_time);
 
-    // Water colors
-    vec3 deepWater       = vec3(0.0, 0.2, 0.5);
-    vec3 shallowWater    = vec3(0.0, 0.6, 0.8);
+    float f = fbm(noise_uv + r);
+
+    // --- NEW FOAM LOGIC ---
+    
+    // 1. Calculate positive depth below the wave (since dist is negative below the wave)
+    float depth = -dist; 
+
+    // 2. Perturb the depth using the noise. 
+    // Subtracting 'f' makes the foam stretch further down into the water organically.
+    float perturbed_depth = depth - (f * 0.07); 
+
+    // 3. Create the foam mask. It fades out as perturbed_depth increases.
+    float foam = smoothstep(0.15, 0.0, perturbed_depth);
+    
+    // 4. Add a tighter, brighter crest right at the very edge for contrast
+    float crest = smoothstep(0.05, 0.0, perturbed_depth) * 0.8;
+    foam = clamp(foam + crest, 0.0, 1.0);
+
+
+    // --- COLORS & COMPOSITING ---
+    vec3 deepWater    = vec3(0.0, 0.2, 0.5);
+    vec3 shallowWater = vec3(0.0, 0.6, 0.8);
     vec3 waterHighlights = vec3(0.8, 0.9, 1.0);
 
-    vec3 color = mix(deepWater, shallowWater, f);
-    color = mix(color, waterHighlights, smoothstep(0.65, 0.75, f));
+    // The base water churns using the FBM
+    vec3 ocean_color = mix(deepWater, shallowWater, f);
 
-    gl_FragColor = vec4(color, 1.0);
+    // Mix the white foam over the ocean color
+    vec3 final_color = mix(ocean_color, waterHighlights, foam);
+
+    // Apply the overall water mask to hide everything above the wave line
+    // Right now it leaves the top black. Change vec3(0.0) to a sand/beach color if desired!
+    final_color = mix(vec3(0.0), final_color, waterMask);
+
+    gl_FragColor = vec4((f*f*f+.6*f*f+.5)*final_color, 1.0);
 }
